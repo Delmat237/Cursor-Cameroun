@@ -58,7 +58,7 @@ Les tokens CSS sont définis dans [src/app/globals.css](src/app/globals.css).
 
 ## Fonctionnalités
 
-- [x] Pages principales : Home, Events, Gallery, Roadmap, Community
+- [x] Pages principales : Home, Events, Gallery, Roadmap, Community, Partners
 - [x] Navigation responsive avec CTA, sélecteur de langue et de thème
 - [x] Internationalisation FR / EN (`next-intl`, messages centralisés)
 - [x] Galerie avec filtre événement/date, lightbox et lazy-loading
@@ -105,19 +105,55 @@ npm run dev      # Serveur de développement (hot reload)
 npm run build    # Build de production
 npm run start    # Lancer le build de production
 npm run lint     # Vérification du code (ESLint)
+npm test         # Tests unitaires (schéma, échappement, débit, envoi)
 ```
 
 ---
 
 ## Variables d'environnement
 
-Copier `.env.example` en `.env` et renseigner les valeurs :
+Copier `.env.example` en `.env`. Le fichier `.env` ne se commite pas. `.env.example` ne contient aucune valeur réelle.
 
 | Variable | Description |
 | --- | --- |
-| `ADMIN_PASSWORD` | Mot de passe du tableau de bord admin |
-| `RESEND_API_KEY` | Clé API [Resend](https://resend.com) pour les emails |
-| `NEXT_PUBLIC_BASE_URL` | URL de base du site en production |
+| `RESEND_API_KEY` | Clé API [Resend](https://resend.com). Vide : l'envoi est simulé **uniquement** avec `npm run dev`. En production, l'absence de clé répond `503`. |
+| `RESEND_FROM` | Expéditeur vérifié chez Resend, par exemple `Cursor Cameroun <contact@example.com>`. Obligatoire dès qu'une clé est définie. Remplace l'ancien expéditeur codé en dur. |
+| `CONTACT_EMAIL` | Destinataire des messages du formulaire. Le `replyTo` reste l'adresse de la personne qui écrit. |
+| `NEXT_PUBLIC_SITE_URL` | URL publique du site, utilisée par le sitemap et `robots.txt`. |
+| `AUTH_SECRET` | Secret de signature des sessions admin (`src/lib/auth.ts`). |
+| `ADMIN_PASSWORD` | Mot de passe du tableau de bord. Sert aussi de repli si `AUTH_SECRET` est vide. Protège `/admin/cards`. |
+| `CARD_STORE` | `disk` ou `blob`. Vide : disque en local, Blob dès que `BLOB_STORE_ID` ou `BLOB_READ_WRITE_TOKEN` est présent. |
+| `CARD_DATA_DIR` | Sous-dossier de `data/cards/` (pas un chemin absolu). Défaut : la racine de ce dossier, ignorée par git. |
+| `BLOB_STORE_ID` | Store Vercel Blob privé, posé par l'intégration Blob avec l'accès OIDC. |
+| `BLOB_READ_WRITE_TOKEN` | Jeton d'un store Blob public. À éviter : les PNG contiennent des photos. |
+| `BLOB_ACCESS` | `private` (recommandé) ou `public`. Déduit du jeton si la variable est vide. |
+| `NEXT_PUBLIC_TURNSTILE_SITE_KEY` | Clé site Cloudflare Turnstile (widget **Invisible**). |
+| `TURNSTILE_SECRET_KEY` | Secret serveur Turnstile. La vérification n'est active que si **les deux** clés sont définies. Une seule des deux est une erreur de configuration (`503`). |
+| `DATABASE_URL` | Postgres des événements. Les formulaires ne s'en servent pas, mais le client est importé au démarrage : sans cette variable, `next build` s'arrête. |
+| `POSTGRES_URL` | Alias poolé de la base, posé par l'intégration Vercel / Neon. Utilisé si `DATABASE_URL` est vide (`src/db/index.ts`). |
+| `POSTGRES_URL_NON_POOLING` | Alias de la connexion directe (hors pooler). Équivalent de `DATABASE_URL_UNPOOLED`. |
+| `NEXT_PUBLIC_CLOUDINARY_CLOUD_NAME` | Cloud name Cloudinary pour l'upload d'images d'événements dans l'admin. L'upload est ignoré si la variable est vide. |
+| `NEXT_PUBLIC_CLOUDINARY_UPLOAD_PRESET` | Upload preset Cloudinary (non signé). Doit être défini avec le cloud name. Aucun secret ici : la valeur est exposée au navigateur. |
+
+### Formulaire de contact
+
+`POST /api/send` et `POST /api/partners` valident les champs avec un schéma Zod partagé (`src/lib/schemas/contact.ts`, `src/lib/schemas/partner.ts`), échappent le HTML du mail, et appliquent une garde réutilisable (`src/lib/security/form-guard.ts`) : honeypot, limite de débit, Turnstile.
+
+La limite est de **5 envois / 10 minutes / adresse IP / instance**, en mémoire, avec un seau distinct pour le contact et pour les partenaires. En serverless (Vercel), chaque instance a son propre compteur : la limite repart à zéro au cold start et n'est pas globale. Le proxy (`src/proxy.ts`) exclut `/api` et ne porte pas ce compteur. Un store partagé (Postgres) serait nécessaire pour une limite ferme entre instances.
+
+Sur Vercel (`process.env.VERCEL`), la clé de débit est le premier saut de `x-forwarded-for`, en-tête écrasé par la plateforme. Hors Vercel, cet en-tête est ignoré : un client peut le forger. On retombe alors sur `x-real-ip`, puis sur un seau `unknown`.
+
+Le formulaire partenaires envoie un message à `CONTACT_EMAIL`, puis un accusé au partenaire dans la langue de la page (délai de réponse et lien WhatsApp), seulement si l'envoi à l'équipe a réussi. Rien n'est écrit en base. En développement, sans `RESEND_API_KEY`, l'écran de succès s'affiche mais aucun e-mail ne part.
+
+### Cartes « I will be here »
+
+La page `/i-will-be-here` (et `/en/i-will-be-here`) prépare la carte du Grok Bot Meetup Douala. Le PNG 1080×1080 est dessiné dans le navigateur. `POST /api/cards` reprend le schéma Zod (`src/lib/schemas/card.ts`) et la garde des autres formulaires : honeypot, limite de débit (30 tentatives puis 6 enregistrements / 10 minutes / IP / instance), Turnstile si les deux clés sont définies.
+
+En local les fichiers vont dans `data/cards/`. Sur Vercel, créer un store **privé** (`vercel blob create-store cartes-meetup --access private`), le relier au projet, et laisser Vercel poser `BLOB_STORE_ID`. Ne pas ajouter `BLOB_READ_WRITE_TOKEN` pour ce store : l'application lit et écrit avec `access: "private"`. Sans Blob, un déploiement Vercel refuse l'enregistrement (le disque de la fonction n'est pas conservé).
+
+La page `/admin/cards` liste les cartes pour une session ouverte avec `ADMIN_PASSWORD`. Elle propose le téléchargement d'une carte et une archive zip.
+
+Le widget Turnstile doit être créé en mode Invisible dans Cloudflare. La page `/privacy` renvoie vers l'addendum Turnstile, exigé pour ce mode. Elle décrit aussi le formulaire partenaires. Elle contient des mentions **À confirmer** (responsable du traitement, durée de conservation, contact pour la suppression) à valider avant mise en production. Ces mentions ne sont pas remplies dans le dépôt.
 
 ---
 
@@ -129,7 +165,7 @@ cursor-cameroun/
 │   ├── app/              # Routes App Router (layouts, pages, API)
 │   ├── components/       # Composants réutilisables
 │   ├── data/             # Données statiques (events, links…)
-│   └── lib/              # Utilitaires et helpers
+│   └── lib/              # Schémas, e-mail, garde anti-spam, auth
 ├── messages/             # Traductions FR / EN
 ├── public/               # Assets statiques (images, brand, gallery)
 ├── scripts/              # Scripts utilitaires
